@@ -356,6 +356,8 @@ begin
     begin
       Span.FContext.TraceID := NewTraceID;
       Span.FContext.Flags := 1;
+      Span.FContext.TraceState := Parent.TraceState;
+      Span.FContext.Baggage := Parent.Baggage;
     end;
     if Span.FOperation.FProduced < OTLP_SCOPE_SPANS then
     begin
