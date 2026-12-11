@@ -13,23 +13,36 @@ type
   TTraceContext = record
     TraceID, SpanID, TraceState, Baggage: string;
     Flags: Byte;
+
+    // Check that both IDs are nonzero and have the expected hex lengths.
     function IsValid: Boolean;
+
+    // Report whether the sampled flag is set.
     function IsSampled: Boolean;
   end;
 
 // An invalid traceparent yields an empty context. Optional fields are bounded
 // and accept printable ASCII plus horizontal tabs.
 function ExtractTraceContext(const TraceParent, TraceState, Baggage: string): TTraceContext;
+
 // Read case-insensitive HTTP header lines and reject duplicate traceparent fields.
 function ExtractTraceHeaders(Headers: TStrings): TTraceContext;
+
 // Append W3C headers for a valid context. The caller owns the header list.
 procedure InjectTraceHeaders(const Context: TTraceContext; Headers: TStrings);
 
-// Encode and decode a JSON header map for message metadata. Malformed carriers
-// decode to an empty context. Encoding an invalid context returns an empty string.
+// Read a JSON header map from message metadata. Malformed carriers yield
+// an empty context.
 function DecodeTraceCarrier(const Carrier: string): TTraceContext;
+
+// Write a JSON header map for message metadata. Invalid contexts and carriers
+// that exceed the size limit produce an empty string.
 function EncodeTraceCarrier(const Context: TTraceContext): string;
+
+// Generate a 32-character lowercase hexadecimal trace ID.
 function NewTraceID: string;
+
+// Generate a 16-character lowercase hexadecimal span ID.
 function NewSpanID: string;
 
 implementation

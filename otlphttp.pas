@@ -15,6 +15,8 @@ type
     Retryable: Boolean;
     ErrorCode: string;
   end;
+
+  // Return True to cancel an in-flight transfer from its progress callback.
   TOtlpCancelled = function: Boolean of object;
 
   // One client per worker thread. Reuse it across requests for connection reuse.
@@ -22,10 +24,16 @@ type
   private
     FHandle: PCURL;
   public
+    // Allocate a reusable libcurl handle. Raises if HTTP transport cannot
+    // initialize or libcurl lacks asynchronous DNS.
     constructor Create;
+
+    // Release the libcurl handle and its cached connections after the last Post.
     destructor Destroy; override;
-    // Send one attempt. A positive TimeoutMS bounds the transfer including
-    // connection setup. The caller decides when to retry.
+
+    // Send one JSON request. A positive TimeoutMS bounds the attempt including
+    // connection setup. Use nil for Cancelled when no callback is needed.
+    // The response reports whether a failed attempt is retryable.
     function Post(const URL: string; const Body: RawByteString; Insecure: Boolean;
       TimeoutMS: Cardinal; Cancelled: TOtlpCancelled): TOtlpHttpResponse;
   end;

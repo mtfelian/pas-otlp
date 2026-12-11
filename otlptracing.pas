@@ -27,6 +27,9 @@ type
     // An empty endpoint disables export. Insecure skips HTTPS verification.
     Endpoint: string;
     Insecure: Boolean;
+
+    // Read OTEL_EXPORTER_OTLP_ENDPOINT and OTEL_EXPORTER_OTLP_INSECURE.
+    // The insecure setting accepts true or false, with false as the default.
     class function FromEnvironment: TOtlpOptions; static;
   end;
   TOtlpTracer = class;
@@ -45,13 +48,23 @@ type
     FAttributes, FLinks: TJSONArray;
     procedure AddValue(const Name: string; Value: TJSONData);
   public
+    // End the span, queue it if recording, and restore the previous active span.
     destructor Destroy; override;
-    // Attributes are bounded. Setting an existing key replaces its value.
+
+    // Set a string attribute, replacing any value for the same key. Values
+    // longer than 256 bytes are ignored.
     procedure AddAttribute(const Name, Value: string); overload;
+
+    // Set a signed 64-bit integer attribute, replacing any value for the same key.
     procedure AddAttribute(const Name: string; Value: Int64); overload;
+
     // Use a link to record causality across independently scoped traces.
     procedure AddLink(const Context: TTraceContext);
+
+    // Set the span outcome. ssUnset clears an earlier status.
     procedure SetStatus(Status: TSpanStatus);
+
+    // Context value for propagation, parent selection, or links.
     property Context: TTraceContext read FContext;
   end;
 
@@ -76,27 +89,37 @@ type
     function TakeBatch(out Body: RawByteString): Integer;
     procedure SendBatch(Client: TOtlpHttpClient; const Body: RawByteString; Count: Integer);
   protected
+    // Run the background export loop and report work dropped at shutdown.
     procedure Execute; override;
   public
     // DefaultResource supplies name=value pairs. Environment attributes are
     // applied at construction and take precedence over matching defaults.
     constructor Create(const Options: TOtlpOptions; const ScopeName: string;
       DefaultResource: TStrings; Report: TExportReport = nil);
+
+    // Shut down the worker and release the exporter. End outstanding spans first.
     destructor Destroy; override;
+
     // End outstanding spans first. Shutdown closes queue admission, allows a
     // bounded drain, and waits for the worker. Destruction calls it as well.
     procedure Shutdown;
+
     // Start from an explicit parent or create a fresh root with an empty
     // parent. The returned span is active on this thread until it is freed.
     // A disabled tracer returns nil.
     function StartSpan(const Name: string; Kind: TSpanKind;
       const Parent: TTraceContext): TOtlpSpan;
+
+    // Start an independent trace on this thread. The caller owns the span.
     function StartRoot(const Name: string; Kind: TSpanKind = skInternal): TOtlpSpan;
   end;
 
-// Borrow the active span on this thread. Copy CurrentTraceContext for handoffs.
+// Borrow the active span on this thread, or return nil if none is active.
 function CurrentSpan: TOtlpSpan;
+
+// Copy the active context for propagation or asynchronous handoff.
 function CurrentTraceContext: TTraceContext;
+
 // Inherit the active context. Returns nil when the thread has no active span.
 function StartChildSpan(const Name: string; Kind: TSpanKind = skInternal): TOtlpSpan;
 
