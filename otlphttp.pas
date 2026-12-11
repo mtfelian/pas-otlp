@@ -10,22 +10,28 @@ type
   TOtlpHttpResponse = record
     Status: LongInt;
     Body: RawByteString;
+    // A negative RetryAfterMS means the receiver supplied no usable delay.
     RetryAfterMS: Int64;
     Retryable: Boolean;
     ErrorCode: string;
   end;
   TOtlpCancelled = function: Boolean of object;
 
+  // One client per worker thread. Reuse it across requests for connection reuse.
   TOtlpHttpClient = class
   private
     FHandle: PCURL;
   public
     constructor Create;
     destructor Destroy; override;
+    // Send one attempt. A positive TimeoutMS bounds the transfer including
+    // connection setup. The caller decides when to retry.
     function Post(const URL: string; const Body: RawByteString; Insecure: Boolean;
       TimeoutMS: Cardinal; Cancelled: TOtlpCancelled): TOtlpHttpResponse;
   end;
 
+// Construct the default trace endpoint from an HTTP(S) base URL. An empty
+// base URL stays empty so callers can disable export.
 function TraceEndpoint(const BaseURL: string): string;
 
 implementation
@@ -73,6 +79,7 @@ begin
   OldLength := Length(Transfer^.Response);
   if Result > MAX_RESPONSE - OldLength then
   begin
+    // Consume the remainder without retaining it so status and headers survive.
     Transfer^.TooLarge := True;
     Exit;
   end;
@@ -87,6 +94,7 @@ begin
   Result := Size * Count;
   if (Result < 5) or (Result > 256) then Exit;
   SetString(Line, PAnsiChar(Buffer), Result);
+  // A transfer can include more than one HTTP response header block.
   if AnsiStartsText('HTTP/', Line) then PTransfer(Data)^.RetryAfter := ''
   else if AnsiStartsText('Retry-After:', Line) then
     PTransfer(Data)^.RetryAfter := Trim(Copy(Line, 13, MaxInt));
@@ -118,6 +126,8 @@ begin
   inherited Create;
   if CurlStatus <> CURLE_OK then raise Exception.Create('libcurl initialization failed');
   Info := curl_version_info(CURLVERSION_NOW);
+  // With signals disabled on the worker, timeout enforcement during DNS
+  // resolution depends on an asynchronous resolver.
   if (Info = nil) or ((Info^.features and CURL_VERSION_ASYNCHDNS) = 0) then
     raise Exception.Create('libcurl needs asynchronous DNS for bounded HTTP timeouts');
   FHandle := curl_easy_init;

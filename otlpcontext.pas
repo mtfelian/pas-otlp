@@ -8,6 +8,8 @@ interface
 uses Classes;
 
 type
+  // Value carried across request and message boundaries. IDs are lowercase
+  // hexadecimal strings, and Flags holds the W3C trace flags byte.
   TTraceContext = record
     TraceID, SpanID, TraceState, Baggage: string;
     Flags: Byte;
@@ -15,9 +17,16 @@ type
     function IsSampled: Boolean;
   end;
 
+// An invalid traceparent yields an empty context. Optional fields are bounded
+// and accept printable ASCII plus horizontal tabs.
 function ExtractTraceContext(const TraceParent, TraceState, Baggage: string): TTraceContext;
+// Read case-insensitive HTTP header lines and reject duplicate traceparent fields.
 function ExtractTraceHeaders(Headers: TStrings): TTraceContext;
+// Append W3C headers for a valid context. The caller owns the header list.
 procedure InjectTraceHeaders(const Context: TTraceContext; Headers: TStrings);
+
+// Encode and decode a JSON header map for message metadata. Malformed carriers
+// decode to an empty context. Encoding an invalid context returns an empty string.
 function DecodeTraceCarrier(const Carrier: string): TTraceContext;
 function EncodeTraceCarrier(const Context: TTraceContext): string;
 function NewTraceID: string;
@@ -77,6 +86,7 @@ begin
     (Copy(Value, 54, 2) <> LowerCase(Copy(Value, 54, 2))) then Exit;
   if not TryStrToInt('$' + Copy(Value, 1, 2), Version) or
     not TryStrToInt('$' + Copy(Value, 54, 2), Flags) then Exit;
+  // Newer versions can extend the version 00 fields after a separator.
   if (Version = 255) or ((Version = 0) and (Length(Value) <> 55)) or
     ((Length(Value) > 55) and (Value[56] <> '-')) then Exit;
   Result.TraceID := Copy(Value, 4, 32);

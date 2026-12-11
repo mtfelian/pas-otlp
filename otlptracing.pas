@@ -14,17 +14,25 @@ const
   OTLP_SCOPE_SPANS = 256;
 
 type
+  // The ordinals of these enums are the corresponding OTLP wire values.
   TSpanKind = (skUnspecified, skInternal, skServer, skClient, skProducer, skConsumer);
   TSpanStatus = (ssUnset, ssOK, ssError);
+
+  // Reports run on the exporter worker or synchronously during construction.
+  // Count is the number of accepted spans on success or lost spans on failure.
+  // A retry or warning may report zero. Return promptly from the callback.
   TExportReport = procedure(const Code: string; Count: QWord; Failed: Boolean) of object;
 
   TOtlpOptions = record
+    // An empty endpoint disables export. Insecure skips HTTPS verification.
     Endpoint: string;
     Insecure: Boolean;
     class function FromEnvironment: TOtlpOptions; static;
   end;
   TOtlpTracer = class;
 
+  // The caller owns the span and ends it by freeing it. Free spans on the
+  // thread that started them, in reverse order, while the tracer is alive.
   TOtlpSpan = class
   private
     FTracer: TOtlpTracer;
@@ -38,13 +46,17 @@ type
     procedure AddValue(const Name: string; Value: TJSONData);
   public
     destructor Destroy; override;
+    // Attributes are bounded. Setting an existing key replaces its value.
     procedure AddAttribute(const Name, Value: string); overload;
     procedure AddAttribute(const Name: string; Value: Int64); overload;
+    // Use a link to record causality across independently scoped traces.
     procedure AddLink(const Context: TTraceContext);
     procedure SetStatus(Status: TSpanStatus);
     property Context: TTraceContext read FContext;
   end;
 
+  // A single worker owns HTTP delivery. When the queue is full, completed
+  // spans are dropped so producers can keep working during receiver outages.
   TOtlpTracer = class(TThread)
   private
     FLock: TCriticalSection;
@@ -66,17 +78,26 @@ type
   protected
     procedure Execute; override;
   public
+    // DefaultResource supplies name=value pairs. Environment attributes are
+    // applied at construction and take precedence over matching defaults.
     constructor Create(const Options: TOtlpOptions; const ScopeName: string;
       DefaultResource: TStrings; Report: TExportReport = nil);
     destructor Destroy; override;
+    // End outstanding spans first. Shutdown closes queue admission, allows a
+    // bounded drain, and waits for the worker. Destruction calls it as well.
     procedure Shutdown;
+    // Start from an explicit parent or create a fresh root with an empty
+    // parent. The returned span is active on this thread until it is freed.
+    // A disabled tracer returns nil.
     function StartSpan(const Name: string; Kind: TSpanKind;
       const Parent: TTraceContext): TOtlpSpan;
     function StartRoot(const Name: string; Kind: TSpanKind = skInternal): TOtlpSpan;
   end;
 
+// Borrow the active span on this thread. Copy CurrentTraceContext for handoffs.
 function CurrentSpan: TOtlpSpan;
 function CurrentTraceContext: TTraceContext;
+// Inherit the active context. Returns nil when the thread has no active span.
 function StartChildSpan(const Name: string; Kind: TSpanKind = skInternal): TOtlpSpan;
 
 implementation
@@ -185,6 +206,8 @@ begin
   try
     if FRecording and (FData <> nil) then
     begin
+      // Combine the wall-clock start with monotonic elapsed time so a clock
+      // adjustment during the span cannot move its end before its start.
       FData.Add('endTimeUnixNano', UIntToStr(FStartUnix + (GetTickCount64 - FStartTick) * 1000000));
       FTracer.Submit(FData.AsJSON);
     end;
@@ -256,6 +279,7 @@ begin
     except
       on E: EArgumentException do
       begin
+        // Keep the defaults if any part of the environment list is malformed.
         InvalidEnvironment := True;
         FreeAndNil(Parsed);
       end;
@@ -359,6 +383,8 @@ begin
       Span.FContext.TraceState := Parent.TraceState;
       Span.FContext.Baggage := Parent.Baggage;
     end;
+    // Each local operation shares a recording budget. Beyond that budget,
+    // a child keeps the inherited context so propagation can continue.
     if Span.FOperation.FProduced < OTLP_SCOPE_SPANS then
     begin
       Inc(Span.FOperation.FProduced);
@@ -440,6 +466,8 @@ begin
   try
     Dropped := FDropped;
     FDropped := 0;
+    // Leave the next span queued if it would exceed the request byte limit,
+    // including the closing JSON delimiters.
     while (Result < OTLP_BATCH_SPANS) and (FCount > 0) do
     begin
       if Length(Body) + 1 + Length(FQueue[FHead]) + Length(PACKET_SUFFIX) > OTLP_BATCH_BYTES then Break;
@@ -485,6 +513,7 @@ var
   Delay, Backoff: Cardinal;
   HasWarning: Boolean;
 begin
+  // All attempts share the batch deadline. Shutdown can shorten it further.
   Expires := GetTickCount64 + EXPORT_MS;
   Backoff := 250;
   Response.ErrorCode := 'deadline';
@@ -497,6 +526,7 @@ begin
     if Response.ErrorCode = '' then
     begin
       Rejected := RejectedSpans(Response.Body, HasWarning);
+      // A partial success is final. Retrying could duplicate accepted spans.
       if (Rejected > 0) or HasWarning then Notify('partial_success', Min(Rejected, QWord(Count)), True)
       else Notify('exported', Count, False);
       Exit;
